@@ -1020,6 +1020,8 @@
     <string name="filter_future_items_summary">Remove items scheduled for a future release</string>
     <string name="pin_video_to_top_title">Pin video to top</string>
     <string name="pin_video_to_top_summary">Keep the video pinned to the top while scrolling the video detail page</string>
+    <string name="tab_recommended">Recommended</string>
+    <string name="recommended_empty_message">Watch some videos to get local recommendations</string>
     <string name="ambient_mode_title">Ambient mode</string>
     <string name="ambient_mode_summary">Cast a subtle real-time color glow from the video player in dark themes (Android 8.0+)</string>
 </resources>
