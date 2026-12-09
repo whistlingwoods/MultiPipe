@@ -310,6 +310,10 @@ public final class VideoDetailFragment
             openVideoPlayerAutoFullscreen();
         }
         updateOverlayPlayQueueButtonVisibility();
+        if (isPlayerAvailable()) {
+            player.UIs().get(VideoPlayerUi.class)
+                    .ifPresent(VideoPlayerUi::refreshVideoSurfaceMode);
+        }
         ambientModeHelper.updateState();
     }
 
@@ -389,6 +393,10 @@ public final class VideoDetailFragment
     @Override
     public void onPause() {
         super.onPause();
+        if (isPlayerAvailable()) {
+            player.UIs().get(VideoPlayerUi.class)
+                    .ifPresent(VideoPlayerUi::refreshVideoSurfaceMode);
+        }
         ambientModeHelper.updateState();
         if (currentWorker != null) {
             currentWorker.dispose();
@@ -427,6 +435,10 @@ public final class VideoDetailFragment
         // Check if it was loading when the fragment was stopped/paused
         if (wasLoading.getAndSet(false) && !wasCleared()) {
             startLoading(false);
+        }
+        if (isPlayerAvailable()) {
+            player.UIs().get(VideoPlayerUi.class)
+                    .ifPresent(VideoPlayerUi::refreshVideoSurfaceMode);
         }
         ambientModeHelper.updateState();
     }
@@ -682,7 +694,7 @@ public final class VideoDetailFragment
                         : null,
                 () -> isPlayerAvailable()
                         ? player.UIs().get(VideoPlayerUi.class)
-                                .map(ui -> ui.getBinding().surfaceView)
+                                .map(VideoPlayerUi::getActiveVideoView)
                                 .orElse(null)
                         : null,
                 () -> isAdded()
@@ -1482,9 +1494,11 @@ public final class VideoDetailFragment
         binding.detailThumbnailImageView.setMinimumHeight(newHeight);
         if (isPlayerAvailable()) {
             final int maxHeight = (int) (metrics.heightPixels * MAX_PLAYER_HEIGHT);
-            player.UIs().get(VideoPlayerUi.class).ifPresent(ui ->
-                    ui.getBinding().surfaceView.setHeights(newHeight,
-                            ui.isFullscreen() ? newHeight : maxHeight));
+            player.UIs().get(VideoPlayerUi.class).ifPresent(ui -> {
+                final int max = ui.isFullscreen() ? newHeight : maxHeight;
+                ui.getBinding().surfaceView.setHeights(newHeight, max);
+                ui.getBinding().textureView.setHeights(newHeight, max);
+            });
         }
         updateStickyPlayerLayout(newHeight);
     }
@@ -2006,6 +2020,10 @@ public final class VideoDetailFragment
         }
         setOverlayPlayPauseImage(player != null && player.isPlaying());
         updateOverlayProgress();
+        if (isPlayerAvailable()) {
+            player.UIs().get(VideoPlayerUi.class)
+                    .ifPresent(VideoPlayerUi::refreshVideoSurfaceMode);
+        }
         ambientModeHelper.updateState();
 
         switch (state) {
@@ -2100,6 +2118,10 @@ public final class VideoDetailFragment
     @Override
     public void onFullscreenStateChanged(final boolean fullscreen) {
         setupBrightness();
+        if (isPlayerAvailable()) {
+            player.UIs().get(VideoPlayerUi.class)
+                    .ifPresent(VideoPlayerUi::refreshVideoSurfaceMode);
+        }
         ambientModeHelper.updateState();
         if (!isPlayerAndPlayerServiceAvailable()
                 || player.UIs().get(MainPlayerUi.class).isEmpty()

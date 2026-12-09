@@ -126,6 +126,7 @@ public final class PopupPlayerUi extends VideoPlayerUi {
 
         popupLayoutParams = retrievePopupLayoutParamsFromPrefs();
         binding.surfaceView.setHeights(popupLayoutParams.height, popupLayoutParams.height);
+        binding.textureView.setHeights(popupLayoutParams.height, popupLayoutParams.height);
 
         checkPopupPositionBounds();
 
@@ -316,6 +317,7 @@ public final class PopupPlayerUi extends VideoPlayerUi {
         popupLayoutParams.width = actualWidth;
         popupLayoutParams.height = actualHeight;
         binding.surfaceView.setHeights(popupLayoutParams.height, popupLayoutParams.height);
+        binding.textureView.setHeights(popupLayoutParams.height, popupLayoutParams.height);
         windowManager.updateViewLayout(binding.getRoot(), popupLayoutParams);
     }
 
