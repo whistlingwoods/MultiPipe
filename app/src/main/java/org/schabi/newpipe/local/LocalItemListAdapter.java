@@ -111,6 +111,11 @@ public class LocalItemListAdapter extends RecyclerView.Adapter<RecyclerView.View
         localItemBuilder.setOnItemSelectedListener(null);
     }
 
+    public void setThumbnailErrorListener(
+            @Nullable final LocalItemBuilder.OnThumbnailErrorListener listener) {
+        localItemBuilder.setOnThumbnailErrorListener(listener);
+    }
+
     public void addItems(@Nullable final List<? extends LocalItem> data) {
         if (data == null) {
             return;

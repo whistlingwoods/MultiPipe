@@ -44,7 +44,14 @@ public class RemotePlaylistItemHolder extends PlaylistItemHolder {
             itemUploaderView.setText(ServiceHelper.getNameOfServiceById(item.getServiceId()));
         }
 
-        CoilHelper.INSTANCE.loadPlaylistThumbnail(itemThumbnailView, item.getThumbnailUrl());
+        CoilHelper.INSTANCE.loadPlaylistThumbnail(itemThumbnailView, item.getThumbnailUrl(),
+                () -> {
+                    final LocalItemBuilder.OnThumbnailErrorListener listener =
+                            itemBuilder.getOnThumbnailErrorListener();
+                    if (listener != null) {
+                        listener.onThumbnailError(item);
+                    }
+                });
 
         super.updateFromItem(localItem, historyRecordManager, dateTimeFormatter);
     }

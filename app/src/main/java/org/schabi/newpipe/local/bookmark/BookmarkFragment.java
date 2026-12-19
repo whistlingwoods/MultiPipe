@@ -130,6 +130,12 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
     protected void initListeners() {
         super.initListeners();
 
+        itemListAdapter.setThumbnailErrorListener(item -> {
+            if (remotePlaylistManager != null) {
+                remotePlaylistManager.refreshMetadataOnce(item);
+            }
+        });
+
         itemTouchHelper = new ItemTouchHelper(getItemTouchCallback());
         itemTouchHelper.attachToRecyclerView(itemsList);
 
