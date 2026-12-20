@@ -1,5 +1,7 @@
 package org.schabi.newpipe.local.bookmark;
 
+import androidx.annotation.Nullable;
+
 import org.schabi.newpipe.database.playlist.PlaylistLocalItem;
 import org.schabi.newpipe.database.playlist.PlaylistMetadataEntry;
 import org.schabi.newpipe.database.playlist.model.PlaylistRemoteEntity;
@@ -10,6 +12,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.stream.Collectors;
 
 import io.reactivex.rxjava3.core.Flowable;
 
@@ -29,6 +33,31 @@ public final class MergedPlaylistManager {
                 remotePlaylistManager.getPlaylists(),
                 MergedPlaylistManager::merge
         );
+    }
+
+    /**
+     * Keep only the playlists whose name contains the query, case-insensitively.
+     *
+     * <p>The name is read through {@link PlaylistLocalItem#getOrderingName()}, the same accessor
+     * the sort uses, so what the user types matches what the list shows. A blank query returns the
+     * list untouched.</p>
+     *
+     * @param playlists the playlists to filter
+     * @param query the text typed in the search field
+     * @return the matching playlists, in the order they were given
+     */
+    public static List<PlaylistLocalItem> filter(
+            final List<PlaylistLocalItem> playlists,
+            @Nullable final String query) {
+        if (query == null || query.trim().isEmpty()) {
+            return playlists;
+        }
+        final String needle = query.trim().toLowerCase(Locale.ROOT);
+        return playlists.stream()
+                .filter(playlist -> playlist.getOrderingName() != null
+                        && playlist.getOrderingName().toLowerCase(Locale.ROOT)
+                                .contains(needle))
+                .collect(Collectors.toList());
     }
 
     /**
