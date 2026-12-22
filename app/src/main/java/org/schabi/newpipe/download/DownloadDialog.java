@@ -696,7 +696,7 @@ public class DownloadDialog extends DialogFragment
     }
 
     private StreamInfoWrapper<AudioStream> getWrappedAudioStreams() {
-        if (selectedAudioTrackIndex < 0 || selectedAudioTrackIndex > wrappedAudioTracks.size()) {
+        if (selectedAudioTrackIndex < 0 || selectedAudioTrackIndex >= wrappedAudioTracks.size()) {
             return StreamInfoWrapper.empty();
         }
         return wrappedAudioTracks.getTracksList().get(selectedAudioTrackIndex);
@@ -924,7 +924,7 @@ public class DownloadDialog extends DialogFragment
                 } else if (targetFile == null) {
                     // This part is called if:
                     // * the filename is not used in a pending/finished download
-                    // * the file does not exists, create
+                    // * the file does not exist, create
 
                     if (!mainStorage.mkdirs()) {
                         showFailedDialog(R.string.error_path_creation);

@@ -22,7 +22,7 @@ val buildConfigGenerator by tasks.registering(Sync::class) {
 
         object BuildConfig {
             const val VERSION_NAME = "$NEWPIPE_VERSION_NAME"
-            const val APP_NAME = "NewPipe"
+            const val APP_NAME = "$UMTTUBE_APP_NAME"
         }
     """.trimIndent()
     from(resources.text.fromString(rawClass)) {
@@ -30,6 +30,11 @@ val buildConfigGenerator by tasks.registering(Sync::class) {
         into(buildConfigPackage.replace(".", "/"))
     }
     into(layout.buildDirectory.dir("generated/kotlin/"))
+}
+
+compose.resources {
+    // Keep existing resource imports independent of the root project name.
+    packageOfResClass = "newpipe.shared.generated.resources"
 }
 
 kotlin {
@@ -113,6 +118,8 @@ kotlin {
 
                 implementation(libs.russhwolf.settings.core)
                 implementation(libs.touchlab.kermit)
+
+                implementation(libs.coil.compose)
             }
         }
         commonTest.dependencies {

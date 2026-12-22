@@ -30,7 +30,7 @@
 
     <application
         android:name=".App"
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:banner="@mipmap/newpipe_tv_banner"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -92,11 +92,6 @@
             android:exported="false"
             android:label="@string/settings" />
 
-        <activity
-            android:name=".about.AboutActivity"
-            android:exported="false"
-            android:label="@string/title_activity_about" />
-
         <service
             android:name=".local.feed.service.FeedLoadService"
             android:foregroundServiceType="dataSync" />
@@ -141,14 +136,11 @@
 
         <activity
             android:name=".util.FilePickerActivityHelper"
-            android:exported="true"
+            android:exported="false"
             android:label="@string/app_name"
-            android:theme="@style/FilePickerThemeDark">
-            <intent-filter>
-                <action android:name="android.intent.action.GET_CONTENT" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
+            android:theme="@style/FilePickerThemeDark" />
+        <!-- UMTTUBE security: the picker is only started with explicit intents; exporting it
+             (GET_CONTENT) let other apps browse and pick files through this app -->
 
         <activity
             android:name=".error.ReCaptchaActivity"

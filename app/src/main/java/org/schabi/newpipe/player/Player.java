@@ -55,6 +55,7 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.media.AudioManager;
+import android.provider.Settings;
 import android.support.v4.media.session.MediaSessionCompat;
 import android.util.Log;
 import android.view.LayoutInflater;
@@ -128,7 +129,6 @@ import org.schabi.newpipe.util.StreamTypeUtil;
 import org.schabi.newpipe.util.image.CoilHelper;
 
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.IntStream;
 
@@ -186,7 +186,9 @@ public final class Player implements PlaybackListener, Listener {
     // Playback
     //////////////////////////////////////////////////////////////////////////*/
 
-    // play queue might be null e.g. while player is starting
+    /**
+     * The play queue might be {@code null} e.g. while player is starting
+     */
     @Nullable
     private PlayQueue playQueue;
 
@@ -230,8 +232,10 @@ public final class Player implements PlaybackListener, Listener {
     private PlayerType playerType = PlayerType.MAIN;
     private int currentState = STATE_PREFLIGHT;
 
-    // audio only mode does not mean that player type is background, but that the player was
-    // minimized to background but will resume automatically to the original player type
+    /**
+     * Audio-only mode does not mean that player type is background, but that the player was
+     * minimized to background and will change to the original player type automatically.
+     */
     private boolean isAudioOnly = false;
     private boolean isPrepared = false;
 
@@ -358,6 +362,9 @@ public final class Player implements PlaybackListener, Listener {
         // when playing from a timestamp, keep the current player as-is.
         if (playerIntentType != PlayerIntentType.TimestampChange) {
             playerType = IntentCompat.getSerializableExtra(intent, PLAYER_TYPE, PlayerType.class);
+        } else if (playQueue == null) {
+            // nothing is playing yet: the main player would have no view to be shown in
+            playerType = Settings.canDrawOverlays(context) ? PlayerType.POPUP : PlayerType.AUDIO;
         }
         initUIsForCurrentPlayerType();
         isAudioOnly = audioPlayerSelected();
@@ -389,6 +396,9 @@ public final class Player implements PlaybackListener, Listener {
                     if (newQueue == null) {
                         return;
                     }
+                    if (newQueue.isEmpty()) {
+                        return;
+                    }
                     final PlayQueueItem newItem = newQueue.getStreams().get(0);
                     playQueue.enqueueNext(newItem, false);
                     return;
@@ -399,8 +409,12 @@ public final class Player implements PlaybackListener, Listener {
                 break;
             }
             case TimestampChange -> {
-                final var data = Objects.requireNonNull(IntentCompat.getParcelableExtra(intent,
-                        PLAYER_INTENT_DATA, TimestampChangeData.class));
+                final var data = IntentCompat.getParcelableExtra(intent,
+                        PLAYER_INTENT_DATA, TimestampChangeData.class);
+                if (data == null) {
+                    Log.w(TAG, "TimestampChange intent without data, ignoring");
+                    return;
+                }
                 final Single<StreamInfo> single =
                         ExtractorHelper.getStreamInfo(data.getServiceId(), data.getUrl(), false);
                 streamItemDisposable.add(single.subscribeOn(Schedulers.io())
@@ -448,6 +462,10 @@ public final class Player implements PlaybackListener, Listener {
                             final var info = new ErrorInfo(throwable, UserAction.PLAY_ON_POPUP,
                                     data.getUrl(), null, data.getUrl());
                             ErrorUtil.createNotification(context, info);
+                            if (playQueue == null) {
+                                // the player was only started for this stream
+                                service.destroyPlayerAndStopService();
+                            }
                         }));
                 return;
             }
@@ -581,6 +599,9 @@ public final class Player implements PlaybackListener, Listener {
                     }
                 });
 
+        if (playerType == null) {
+            playerType = PlayerType.MAIN; // missing / unreadable extra
+        }
         switch (playerType) {
             case MAIN:
                 UIs.destroyAll(PopupPlayerUi.class);
@@ -863,8 +884,9 @@ public final class Player implements PlaybackListener, Listener {
     private void registerBroadcastReceiver() {
         // Try to unregister current first
         unregisterBroadcastReceiver();
+        // UMTTUBE security: not exported, only this app / the system can send these
         ContextCompat.registerReceiver(context, broadcastReceiver, intentFilter,
-                ContextCompat.RECEIVER_EXPORTED);
+                ContextCompat.RECEIVER_NOT_EXPORTED);
     }
 
     private void unregisterBroadcastReceiver() {
@@ -934,7 +956,7 @@ public final class Player implements PlaybackListener, Listener {
 
     private void onThumbnailLoaded(@Nullable final Bitmap bitmap) {
         // Avoid useless thumbnail updates, if the thumbnail has not actually changed. Based on the
-        // thumbnail loading code, this if would be skipped only when both bitmaps are `null`, since
+        // thumbnail loading code, this would be skipped only when both bitmaps are `null`, since
         // onThumbnailLoaded won't be called twice with the same nonnull bitmap by Coil's target.
         if (currentThumbnail != bitmap) {
             currentThumbnail = bitmap;
@@ -1034,8 +1056,12 @@ public final class Player implements PlaybackListener, Listener {
         return Observable.interval(PROGRESS_LOOP_INTERVAL_MILLIS, MILLISECONDS,
                         AndroidSchedulers.mainThread())
                 .observeOn(AndroidSchedulers.mainThread())
-                .subscribe(ignored -> triggerProgressUpdate(),
-                        error -> Log.e(TAG, "Progress update failure: ", error));
+                .subscribe(ignored -> {
+                    triggerProgressUpdate();
+                    if (isPlaying()) {
+                        saveStreamProgressState(simpleExoPlayer.getCurrentPosition());
+                    }
+                }, error -> Log.e(TAG, "Progress update failure: ", error));
     }
 
     //endregion
@@ -1563,7 +1589,7 @@ public final class Player implements PlaybackListener, Listener {
      * <li>From {@link PlaybackException#ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE BAD_IO} to
      * {@link PlaybackException#ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED UNSUPPORTED_FORMATS}:
      * If the stream source is validated by the extractor but not recognized by the player,
-     * then we can try to recover playback by signalling an error on the {@link PlayQueue}.</li>
+     * then we can try to recover playback by signaling an error on the {@link PlayQueue}.</li>
      * <li>For {@link PlaybackException#ERROR_CODE_TIMEOUT PLAYER_TIMEOUT},
      * {@link PlaybackException#ERROR_CODE_IO_UNSPECIFIED MEDIA_SOURCE_RESOLVER_TIMEOUT} and
      * {@link PlaybackException#ERROR_CODE_IO_NETWORK_CONNECTION_FAILED NO_NETWORK}:
@@ -1582,7 +1608,7 @@ public final class Player implements PlaybackListener, Listener {
      */
     // Any error code not explicitly covered here are either unrelated to NewPipe use case
     // (e.g. DRM) or not recoverable (e.g. Decoder error). In both cases, the player should
-    // shutdown.
+    // shut down.
     @SuppressWarnings("SwitchIntDef")
     @Override
     public void onPlayerError(@NonNull final PlaybackException error) {
@@ -2282,7 +2308,7 @@ public final class Player implements PlaybackListener, Listener {
             reloadPlayQueueManager();
         });
 
-        // Disable or enable video and subtitles renderers depending of the
+        // Disable or enable video and subtitles renderers depending on the
         // videoAndSubtitlesEnabled value
         trackSelector.setParameters(trackSelector.buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !videoAndSubtitlesEnabled)
@@ -2395,7 +2421,7 @@ public final class Player implements PlaybackListener, Listener {
         try {
             return !exoPlayerIsNull() && simpleExoPlayer.isCurrentMediaItemDynamic();
         } catch (final IndexOutOfBoundsException e) {
-            // Why would this even happen =(... but lets log it anyway, better safe than sorry
+            // Why would this even happen =(... but let's log it anyway, better safe than sorry
             if (DEBUG) {
                 Log.d(TAG, "player.isCurrentWindowDynamic() failed: ", e);
             }

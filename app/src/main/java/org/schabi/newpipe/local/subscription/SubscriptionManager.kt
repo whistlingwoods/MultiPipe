@@ -1,6 +1,7 @@
 package org.schabi.newpipe.local.subscription
 
 import android.content.Context
+import androidx.room3.withWriteTransaction
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers
 import io.reactivex.rxjava3.core.Completable
 import io.reactivex.rxjava3.core.Flowable
@@ -20,6 +21,10 @@ import org.schabi.newpipe.util.ExtractorHelper
 import org.schabi.newpipe.util.image.ImageStrategy
 
 class SubscriptionManager(context: Context) {
+    private companion object {
+        const val PARALLEL_CHANNEL_FETCHES = 4
+    }
+
     private val database = NewPipeDatabase.getInstance(context)
     private val subscriptionTable = database.subscriptionDAO()
     private val feedDatabaseManager = FeedDatabaseManager(context)
@@ -50,11 +55,11 @@ class SubscriptionManager(context: Context) {
         }
     }
 
-    fun upsertAll(infoList: List<Pair<ChannelInfo, ChannelTabInfo?>>) {
+    suspend fun upsertAll(infoList: List<Pair<ChannelInfo, ChannelTabInfo?>>) {
         val listEntities = infoList.map { SubscriptionEntity.from(it.first) }
         subscriptionTable.upsertAll(listEntities)
 
-        database.runInTransaction {
+        database.withWriteTransaction {
             infoList.forEachIndexed { index, info ->
                 // There may be no tabs on the channel to refresh the feed from
                 if (info.second == null) return@forEachIndexed
@@ -81,16 +86,53 @@ class SubscriptionManager(context: Context) {
     fun updateNotificationMode(serviceId: Int, url: String, @NotificationMode mode: Int): Completable {
         return subscriptionTable().getSubscription(serviceId, url)
             .flatMapCompletable { entity: SubscriptionEntity ->
-                Completable.fromAction {
+                val update = Completable.fromAction {
                     entity.notificationMode = mode
                     subscriptionTable().update(entity)
-                }.apply {
-                    if (mode != NotificationMode.DISABLED) {
-                        // notifications have just been enabled, mark all streams as "old"
-                        andThen(rememberAllStreams(entity))
-                    }
+                }
+                if (mode != NotificationMode.DISABLED) {
+                    // notifications have just been enabled, mark all streams as "old".
+                    // (andThen returns a NEW Completable: before, it was discarded by apply{})
+                    update.andThen(rememberAllStreams(entity))
+                } else {
+                    update
                 }
             }
+    }
+
+    /**
+     * Like [updateNotificationMode] for many channels: first changes the mode of all of them, then
+     * fetches their current streams a few at a time, to not run into rate limits.
+     *
+     * @param channels the service ids and urls of the channels
+     */
+    fun updateNotificationModes(
+        channels: List<Pair<Int, String>>,
+        @NotificationMode mode: Int
+    ): Completable {
+        val updateAll = Flowable.fromIterable(channels)
+            .concatMapCompletable { (serviceId, url) ->
+                subscriptionTable().getSubscription(serviceId, url)
+                    .flatMapCompletable { entity: SubscriptionEntity ->
+                        Completable.fromAction {
+                            entity.notificationMode = mode
+                            subscriptionTable().update(entity)
+                        }
+                    }
+            }
+        if (mode == NotificationMode.DISABLED) {
+            return updateAll
+        }
+        return updateAll.andThen(
+            Flowable.fromIterable(channels).flatMapCompletable(
+                { (serviceId, url) ->
+                    subscriptionTable().getSubscription(serviceId, url)
+                        .flatMapCompletable(::rememberAllStreams)
+                },
+                true,
+                PARALLEL_CHANNEL_FETCHES
+            )
+        )
     }
 
     fun updateFromInfo(info: FeedUpdateInfo) {

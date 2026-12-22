@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="title_activity_about">О NewPipe</string>
+    <string name="title_activity_about">О umttube</string>
     <string name="title_licenses">Лицензии сторонних компонентов</string>
     <string name="license">Автор: %1$s, лицензия: %2$s</string>
     <string name="tab_about">О приложении и ответы на вопросы</string>
@@ -13,12 +13,12 @@
     <string name="donation_encouragement">NewPipe разрабатывают волонтёры, которые тратят свободное время, чтобы сделать приложение как можно удобнее. Поддержите разработчиков и помогите им сделать NewPipe ещё лучше - хотя бы за чашкой кофе.</string>
     <string name="give_back">Поддержать проект</string>
     <string name="website_title">Веб-сайт</string>
-    <string name="website_encouragement">Посетите сайт NewPipe, чтобы узнать больше и ознакомиться с новостями.</string>
+    <string name="website_encouragement">Посетите сайт umttube, чтобы узнать больше и ознакомиться с новостями.</string>
     <string name="privacy_policy_title">Политика конфиденциальности NewPipe</string>
     <string name="privacy_policy_encouragement">Проект NewPipe очень серьёзно относится к защите вашей конфиденциальности. Поэтому приложение не собирает никаких данных без вашего согласия.\nВ политике конфиденциальности NewPipe подробно описано, какие данные отправляются и сохраняются при отправке отчёта о сбое.</string>
     <string name="read_privacy_policy">Ознакомиться с политикой конфиденциальности</string>
-    <string name="app_license_title">Лицензия NewPipe</string>
-    <string name="app_license">NewPipe - свободное программное обеспечение, распространяемое на условиях копилефта. Вы можете свободно использовать, изучать, распространять и улучшать его. В частности, NewPipe можно распространять и/или изменять на условиях Стандартной общественной лицензии GNU, опубликованной Фондом свободного программного обеспечения, версии 3 либо, по вашему выбору, любой более поздней версии.</string>
+    <string name="app_license_title">Лицензия umttube</string>
+    <string name="app_license">umttube - свободное программное обеспечение, распространяемое на условиях копилефта. Вы можете свободно использовать, изучать, распространять и улучшать его. В частности, umttube можно распространять и/или изменять на условиях Стандартной общественной лицензии GNU, опубликованной Фондом свободного программного обеспечения, версии 3 либо, по вашему выбору, любой более поздней версии.</string>
     <string name="faq_title">Часто задаваемые вопросы</string>
     <string name="faq_description">Если у вас есть проблемы с использованием приложения, проверьте ответы на часто задаваемые вопросы!</string>
     <string name="faq">Посмотреть на сайте</string>
@@ -38,4 +38,12 @@
     <string name="settings_category_updates_title">Обновления</string>
     <string name="settings_category_backup_restore_title">Резервное копирование и восстановление</string>
     <string name="settings_category_debug_title">Отладка</string>
+    <string name="channel_tab_podcasts">Подкасты</string>
+    <string name="channel_tab_courses">Курсы</string>
+    <string name="theme_title">Тема</string>
+    <string name="light_theme_title">Светлая</string>
+    <string name="dark_theme_title">Темная</string>
+    <string name="black_theme_title">Чёрная</string>
+    <string name="auto_device_theme_title">Автоматически (тема устройства)</string>
+    <string name="night_theme_title">Ночная тема</string>
 </resources>

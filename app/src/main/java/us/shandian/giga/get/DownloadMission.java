@@ -144,6 +144,12 @@ public class DownloadMission extends Mission {
     public transient Handler mHandler;
     private transient boolean[] blockAcquired;
 
+    /**
+     * Whether a download thread is replacing the expired url. The other threads must stop then,
+     * without reporting errors nor counting as finished.
+     */
+    transient volatile boolean recoveryClaimed;
+
     private transient long writingToFileNext;
     private transient volatile boolean writingToFile;
 
@@ -193,6 +199,17 @@ public class DownloadMission extends Mission {
     }
 
     /**
+     * @return {@code true} for the only thread that has to call {@link #doRecover(int)}
+     */
+    boolean claimRecovery() {
+        synchronized (LOCK) {
+            if (recoveryClaimed) return false;
+            recoveryClaimed = true;
+            return true;
+        }
+    }
+
+    /**
      * Release an block
      *
      * @param position the index of the block
@@ -229,6 +246,8 @@ public class DownloadMission extends Mission {
 
         // BUG workaround: switching between networks can freeze the download forever
         conn.setConnectTimeout(30000);
+        // without it a stalled socket blocks the download thread forever
+        conn.setReadTimeout(30000);
 
         if (rangeStart >= 0) {
             String req = "bytes=" + rangeStart + "-";
@@ -327,10 +346,12 @@ public class DownloadMission extends Mission {
         }
 
         if (err instanceof IOException) {
-            if (err.getMessage().contains("Permission denied")) {
+            // many IOExceptions (EOFException, SocketException, ...) have a null message
+            final String message = err.getMessage() == null ? "" : err.getMessage();
+            if (message.contains("Permission denied")) {
                 code = ERROR_PERMISSION_DENIED;
                 err = null;
-            } else if (err.getMessage().contains("ENOSPC")) {
+            } else if (message.contains("ENOSPC")) {
                 code = ERROR_INSUFFICIENT_STORAGE;
                 err = null;
             } else if (!storage.canWrite()) {
@@ -433,6 +454,7 @@ public class DownloadMission extends Mission {
         joinForThreads(10000);
 
         running = true;
+        recoveryClaimed = false;
         errCode = ERROR_NOTHING;
 
         if (hasInvalidStorage()) {
@@ -737,15 +759,28 @@ public class DownloadMission extends Mission {
             return;
         }
 
-        joinForThreads(0);
+        // wait for the other download threads, they must not see the state of the next start()
+        joinForThreads(10000);
+        if (!running) return; // paused meanwhile
 
         threads = new Thread[]{
                 runAsync(DownloadMissionRecover.mID, new DownloadMissionRecover(this, errorCode))
         };
     }
 
+    /**
+     * Forget this mission without touching the (partially) downloaded file.
+     */
+    public void discard() {
+        if (psAlgorithm != null && !isPsRunning()) psAlgorithm.cleanupTemporalDir();
+        deleteThisFromFile();
+    }
+
     private boolean deleteThisFromFile() {
         synchronized (LOCK) {
+            if (metadata == null) {
+                return true; // already removed, e.g. by notifyFinished()
+            }
             boolean res = metadata.delete();
             metadata = null;
             return res;
@@ -818,14 +853,16 @@ public class DownloadMission extends Mission {
 
         try {
             for (Thread thread : threads) {
-                if (!thread.isAlive()) continue;
+                if (!thread.isAlive() || thread == currentThread) continue;
                 if (DEBUG) {
                     Log.w(TAG, "thread alive: " + thread.getName());
                 }
                 if (millis > 0) thread.join(millis);
             }
         } catch (InterruptedException e) {
-            throw new RuntimeException("A download thread is still running", e);
+            // the mission was paused while waiting: this must not crash the app
+            Log.w(TAG, "A download thread is still running", e);
+            currentThread.interrupt();
         }
     }
 

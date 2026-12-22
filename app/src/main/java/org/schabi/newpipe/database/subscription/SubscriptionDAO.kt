@@ -1,16 +1,19 @@
 package org.schabi.newpipe.database.subscription
 
-import androidx.room.Dao
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
-import androidx.room.Query
-import androidx.room.RewriteQueriesToDropUnusedColumns
-import androidx.room.Transaction
+import androidx.room3.Dao
+import androidx.room3.DaoReturnTypeConverters
+import androidx.room3.Insert
+import androidx.room3.OnConflictStrategy
+import androidx.room3.Query
+import androidx.room3.RewriteQueriesToDropUnusedColumns
+import androidx.room3.Transaction
+import androidx.room3.rxjava3.RxDaoReturnTypeConverters
 import io.reactivex.rxjava3.core.Flowable
 import io.reactivex.rxjava3.core.Maybe
 import org.schabi.newpipe.database.BasicDAO
 
 @Dao
+@DaoReturnTypeConverters(RxDaoReturnTypeConverters::class)
 abstract class SubscriptionDAO : BasicDAO<SubscriptionEntity> {
     @Query("SELECT COUNT(*) FROM subscriptions")
     abstract fun rowCount(): Flowable<Long>
@@ -68,10 +71,10 @@ abstract class SubscriptionDAO : BasicDAO<SubscriptionEntity> {
         filter: String
     ): Flowable<List<SubscriptionEntity>>
 
-    @Query("SELECT * FROM subscriptions WHERE url LIKE :url AND service_id = :serviceId")
+    @Query("SELECT * FROM subscriptions WHERE url = :url AND service_id = :serviceId")
     abstract fun getSubscriptionFlowable(serviceId: Int, url: String): Flowable<List<SubscriptionEntity>>
 
-    @Query("SELECT * FROM subscriptions WHERE url LIKE :url AND service_id = :serviceId")
+    @Query("SELECT * FROM subscriptions WHERE url = :url AND service_id = :serviceId")
     abstract fun getSubscription(serviceId: Int, url: String): Maybe<SubscriptionEntity>
 
     @Query("SELECT * FROM subscriptions WHERE uid = :subscriptionId")
@@ -80,10 +83,10 @@ abstract class SubscriptionDAO : BasicDAO<SubscriptionEntity> {
     @Query("DELETE FROM subscriptions")
     abstract override fun deleteAll(): Int
 
-    @Query("DELETE FROM subscriptions WHERE url LIKE :url AND service_id = :serviceId")
+    @Query("DELETE FROM subscriptions WHERE url = :url AND service_id = :serviceId")
     abstract fun deleteSubscription(serviceId: Int, url: String): Int
 
-    @Query("SELECT uid FROM subscriptions WHERE url LIKE :url AND service_id = :serviceId")
+    @Query("SELECT uid FROM subscriptions WHERE url = :url AND service_id = :serviceId")
     internal abstract fun getSubscriptionIdInternal(serviceId: Int, url: String): Long?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -102,6 +105,8 @@ abstract class SubscriptionDAO : BasicDAO<SubscriptionEntity> {
                 val subscriptionIdFromDb = getSubscriptionIdInternal(entity.serviceId, entity.url!!)
                     ?: error("Subscription cannot be null just after insertion.")
                 entity.uid = subscriptionIdFromDb
+                // this is a user setting, importing the channel again must not reset it
+                entity.notificationMode = getSubscription(subscriptionIdFromDb).notificationMode
 
                 update(entity)
             }

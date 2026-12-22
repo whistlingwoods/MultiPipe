@@ -10,6 +10,7 @@ import org.schabi.newpipe.streams.io.SharpStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
+import java.net.SocketTimeoutException;
 import java.nio.channels.ClosedByInterruptException;
 
 import us.shandian.giga.util.Utility;
@@ -121,7 +122,10 @@ public class DownloadInitializer extends Thread {
 
                             if (mMission.threadCount > 1) {
                                 int count = (int) (mMission.length / DownloadMission.BLOCK_SIZE);
-                                if ((count * DownloadMission.BLOCK_SIZE) < mMission.length) count++;
+                                // long: int overflowed for files >= 2 GiB (phantom block -> 416)
+                                if (((long) count * DownloadMission.BLOCK_SIZE) < mMission.length) {
+                                    count++;
+                                }
 
                                 mMission.blocks = new int[count];
                             } else {
@@ -170,9 +174,15 @@ public class DownloadInitializer extends Thread {
 
                 mMission.running = false;
                 break;
-            } catch (InterruptedIOException | ClosedByInterruptException e) {
-                return;
             } catch (Exception e) {
+                // a SocketTimeoutException is also an InterruptedIOException, but it is a network
+                // error: returning silently would leave the mission "running" forever
+                if (e instanceof ClosedByInterruptException
+                        || (e instanceof InterruptedIOException
+                        && !(e instanceof SocketTimeoutException))) {
+                    return;
+                }
+
                 if (!mMission.running || super.isInterrupted()) return;
 
                 if (e instanceof DownloadMission.HttpError && ((DownloadMission.HttpError) e).statusCode == ERROR_HTTP_FORBIDDEN) {
@@ -182,7 +192,8 @@ public class DownloadInitializer extends Thread {
                     return;
                 }
 
-                if (e instanceof IOException && e.getMessage().contains("Permission denied")) {
+                if (e instanceof IOException && e.getMessage() != null
+                        && e.getMessage().contains("Permission denied")) {
                     mMission.notifyError(DownloadMission.ERROR_PERMISSION_DENIED, e);
                     return;
                 }

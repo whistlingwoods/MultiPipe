@@ -172,6 +172,10 @@ class FeedFragment : BaseStateFragment<FeedState>() {
         super.onResume()
         updateRelativeTimeViews()
 
+        if (groupName.isNotEmpty()) {
+            activity?.supportActionBar?.subtitle = groupName
+        }
+
         if (updateListViewModeOnResume) {
             updateListViewModeOnResume = false
 
@@ -179,6 +183,16 @@ class FeedFragment : BaseStateFragment<FeedState>() {
             if (viewModel.stateLiveData.value != null) {
                 handleResult(viewModel.stateLiveData.value!!)
             }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+
+        // Clear the activities' action bar subtitle when leaving the fragment to prevent
+        // the feed group name from leaking into subsequent views. (#13366)
+        if (activity?.supportActionBar?.subtitle == groupName) {
+            activity?.supportActionBar?.subtitle = null
         }
     }
 
@@ -288,13 +302,6 @@ class FeedFragment : BaseStateFragment<FeedState>() {
         }
 
         super.onDestroy()
-
-        if (
-            (groupName != "") &&
-            (activity?.supportActionBar?.subtitle == groupName)
-        ) {
-            activity?.supportActionBar?.subtitle = null
-        }
     }
 
     override fun onDestroyView() {
@@ -514,9 +521,11 @@ class FeedFragment : BaseStateFragment<FeedState>() {
         val builder = AlertDialog.Builder(requireContext())
             .setTitle(R.string.feed_load_error)
             .setPositiveButton(R.string.unsubscribe) { _, _ ->
-                SubscriptionManager(requireContext())
-                    .deleteSubscription(subscriptionEntity.serviceId, subscriptionEntity.url!!)
-                    .subscribe()
+                subscriptionEntity.url?.let { url ->
+                    SubscriptionManager(requireContext())
+                        .deleteSubscription(subscriptionEntity.serviceId, url)
+                        .subscribe({}, { e -> Log.e(TAG, "Unable to unsubscribe", e) })
+                }
                 handleItemsErrors(nextItemsErrors)
             }
             .setNegativeButton(R.string.cancel, null)

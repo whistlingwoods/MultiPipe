@@ -51,6 +51,7 @@ import androidx.appcompat.app.ActionBarDrawerToggle;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.IntentCompat;
 import androidx.core.view.GravityCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.fragment.app.Fragment;
@@ -818,9 +819,14 @@ public class MainActivity extends AppCompatActivity {
                     title = "";
                 }
 
-                final StreamingService.LinkType linkType = ((StreamingService.LinkType) intent
-                        .getSerializableExtra(Constants.KEY_LINK_TYPE));
-                assert linkType != null;
+                // UMTTUBE security: this activity is exported, so the extra may come from any
+                // app. Read it type-checked and ignore it if missing (assert is a no-op on
+                // Android, the switch below would crash with a NullPointerException).
+                final StreamingService.LinkType linkType = IntentCompat.getSerializableExtra(
+                        intent, Constants.KEY_LINK_TYPE, StreamingService.LinkType.class);
+                if (linkType == null) {
+                    return;
+                }
                 switch (linkType) {
                     case STREAM:
                         final String intentCacheKey = intent.getStringExtra(
@@ -876,8 +882,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void openMiniPlayerUponPlayerStarted() {
-        if (getIntent().getSerializableExtra(Constants.KEY_LINK_TYPE)
-                == StreamingService.LinkType.STREAM) {
+        if (IntentCompat.getSerializableExtra(getIntent(), Constants.KEY_LINK_TYPE,
+                StreamingService.LinkType.class) == StreamingService.LinkType.STREAM) {
             // handleIntent() already takes care of opening video detail fragment
             // due to an intent containing a STREAM link
             return;
@@ -904,8 +910,9 @@ public class MainActivity extends AppCompatActivity {
             };
             final IntentFilter intentFilter = new IntentFilter();
             intentFilter.addAction(VideoDetailFragment.ACTION_PLAYER_STARTED);
+            // UMTTUBE security: not exported, only this app / the system can send these
             ContextCompat.registerReceiver(this, broadcastReceiver, intentFilter,
-                    ContextCompat.RECEIVER_EXPORTED);
+                    ContextCompat.RECEIVER_NOT_EXPORTED);
 
             // If the PlayerHolder is not bound yet, but the service is running, try to bind to it.
             // Once the connection is established, the ACTION_PLAYER_STARTED will be sent.
@@ -992,7 +999,6 @@ public class MainActivity extends AppCompatActivity {
 
         if (lastCheck.plus(30, ChronoUnit.DAYS).isBefore(now)) {
             final String detailsUrl = getKeepAndroidOpenDetailsUrl();
-            final var solutionUrl = "https://github.com/woheller69/FreeDroidWarn#solutions";
 
             final var dialog = new AlertDialog.Builder(this)
                     .setTitle("Keep Android Open")
@@ -1001,16 +1007,13 @@ public class MainActivity extends AppCompatActivity {
                     .setPositiveButton(android.R.string.ok, (d, w) -> prefs.edit()
                             .putLong(lastCheckKey, now.toEpochMilli())
                             .apply())
-                    .setNeutralButton(R.string.kao_solution, null)
-                    .setNegativeButton(R.string.kao_dialog_more_info, null)
+                    .setNeutralButton(R.string.kao_dialog_more_info, null)
                     .show();
 
             // If we use setNeutralButton/setNegativeButton, dialog will close after pressing the
             // buttons, but we want it to close only when positive button is pressed
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
-                    .setOnClickListener(v -> ShareUtils.openUrlInBrowser(this, detailsUrl));
             dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
-                    .setOnClickListener(v -> ShareUtils.openUrlInBrowser(this, solutionUrl));
+                    .setOnClickListener(v -> ShareUtils.openUrlInBrowser(this, detailsUrl));
         }
     }
 

@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Parcelable
 import android.util.Log
 import android.widget.Toast
+import android.widget.Toast.LENGTH_LONG
 import android.widget.Toast.LENGTH_SHORT
 import androidx.core.app.NotificationCompat
 import androidx.core.net.toUri
@@ -21,6 +22,7 @@ import androidx.work.ForegroundInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.asFlow
@@ -44,7 +46,9 @@ class SubscriptionImportWorker(
     private val params: WorkerParameters
 ) : CoroutineWorker(context, params) {
 
-    private lateinit var subscriptions: List<SubscriptionItem>
+    // Not lateinit: on API < 31 WorkManager may call getForegroundInfo() (which reads the size)
+    // before doWork() has loaded the subscriptions.
+    private var subscriptions: List<SubscriptionItem> = emptyList()
 
     private val subscriptionManager = SubscriptionManager(context)
     private val mutex = Mutex()
@@ -59,7 +63,10 @@ class SubscriptionImportWorker(
     @OptIn(ExperimentalCoroutinesApi::class)
     override suspend fun doWork(): Result {
         subscriptions = try {
+            // UMTTUBE: a (hostile) import file must not trigger an unbounded number of
+            // network requests
             loadSubscriptionsFromInput(SubscriptionImportInput.fromData(inputData))
+                .take(MAX_IMPORTED_SUBSCRIPTIONS)
         } catch (exception: Exception) {
             Log.e(TAG, "Error while loading subscriptions from path", exception)
             withContext(Dispatchers.Main) {
@@ -72,6 +79,7 @@ class SubscriptionImportWorker(
         val title = context.resources.getQuantityString(R.plurals.import_subscriptions, size, size)
         setForeground(createForegroundInfo(title = title))
 
+        val failedCount = AtomicInteger()
         try {
             var index = 1
             subscriptions.asFlow()
@@ -103,6 +111,7 @@ class SubscriptionImportWorker(
                             mutex.withLock { index++ }
                         }.onFailure { exception ->
                             Log.e(TAG, "Failed to fetch subscription", exception)
+                            failedCount.incrementAndGet()
                         }.onSuccess { (channelInfo, channelTab) ->
                             setForeground(createForegroundInfo(title, channelInfo.name, index))
                             emit(channelInfo to channelTab)
@@ -124,8 +133,13 @@ class SubscriptionImportWorker(
 
         setForeground(createForegroundInfo(title = title, progress = size))
         withContext(Dispatchers.Main) {
-            Toast.makeText(applicationContext, R.string.import_complete_toast, LENGTH_SHORT)
-                .show()
+            val failed = failedCount.get()
+            val message = when {
+                failed == 0 -> context.getString(R.string.import_complete_toast)
+                failed >= size -> context.getString(R.string.subscriptions_import_unsuccessful)
+                else -> context.getString(R.string.subscriptions_import_partial, failed, size)
+            }
+            Toast.makeText(applicationContext, message, LENGTH_LONG).show()
         }
 
         return Result.success()
@@ -197,6 +211,8 @@ class SubscriptionImportWorker(
     }
 
     companion object {
+        private const val MAX_IMPORTED_SUBSCRIPTIONS = 10_000
+
         // Log tag length is limited to 23 characters on API levels < 24.
         private const val TAG = "SubscriptionImport"
 

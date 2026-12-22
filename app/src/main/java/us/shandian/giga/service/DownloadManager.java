@@ -80,13 +80,60 @@ public class DownloadManager {
     }
 
     private static File getPendingDir(@NonNull Context context) {
-        File dir = context.getExternalFilesDir(DOWNLOADS_METADATA_FOLDER);
-        if (testDir(dir)) return dir;
-
-        dir = new File(context.getFilesDir(), DOWNLOADS_METADATA_FOLDER);
-        if (testDir(dir)) return dir;
+        // Private storage: the missions are Java-deserialized and tell which files to write and
+        // delete, but the external directory is writable by other apps on Android 10 and older
+        final File dir = new File(context.getFilesDir(), DOWNLOADS_METADATA_FOLDER);
+        if (testDir(dir)) {
+            migrateExternalMissions(context, dir);
+            return dir;
+        }
 
         throw new RuntimeException("path to pending downloads are not accessible");
+    }
+
+    /**
+     * Moves the missions of older app versions from the external to the private directory, once.
+     * They are not trusted: only known classes are deserialized, and missions pointing to the
+     * private files of this app are ignored.
+     */
+    private static void migrateExternalMissions(@NonNull Context context, @NonNull File dir) {
+        final File marker = new File(context.getFilesDir(), DOWNLOADS_METADATA_FOLDER + ".migrated");
+        if (marker.exists()) return;
+
+        final File oldDir = context.getExternalFilesDir(DOWNLOADS_METADATA_FOLDER);
+        if (oldDir == null) return; // storage not mounted, try again next time
+
+        boolean complete = true;
+        final File[] files = oldDir.listFiles();
+        if (files != null) {
+            for (final File file : files) {
+                if (!file.isFile() || file.getName().endsWith(".tmp")) continue;
+
+                final DownloadMission mission = Utility.readUntrustedMission(file);
+                if (mission == null || (mission.storage != null
+                        && mission.storage.isInsideAppData(context))) {
+                    Log.w(TAG, "Not migrating the mission " + file.getName());
+                    continue;
+                }
+
+                final File target = new File(dir, file.getName());
+                if (!target.exists()) Utility.writeToFile(target, mission);
+                if (target.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                } else {
+                    complete = false; // e.g. the storage is full
+                }
+            }
+        }
+        if (!complete) return; // try again next time
+
+        try {
+            //noinspection ResultOfMethodCallIgnored
+            marker.createNewFile();
+        } catch (IOException e) {
+            Log.e(TAG, "Could not save that the missions were migrated", e);
+        }
     }
 
     private static boolean testDir(@Nullable File dir) {
@@ -149,6 +196,12 @@ public class DownloadManager {
         for (File sub : subs) {
             if (!sub.isFile()) continue;
             if (sub.getName().equals(".tmp")) continue;
+            if (sub.getName().endsWith(".tmp")) {
+                // leftover of an interrupted Utility.writeToFile(), the real file is intact
+                //noinspection ResultOfMethodCallIgnored
+                sub.delete();
+                continue;
+            }
 
             DownloadMission mis = Utility.readFromFile(sub);
             if (mis == null) {
@@ -157,35 +210,42 @@ public class DownloadManager {
                 continue;
             }
 
-            // DON'T delete missions that are truly finished - let them be moved to finished list
-            if (mis.isFinished()) {
-                // Move to finished missions instead of deleting
-                setFinished(mis);
+            // A mission without any storage can never be resumed nor shown as finished
+            // (and StoredFileHelper.deserialize() would throw a NullPointerException on it)
+            if (mis.storage == null) {
                 //noinspection ResultOfMethodCallIgnored
                 sub.delete();
                 continue;
             }
 
-            // DON'T delete missions with storage issues - try to recover them
-            if (mis.hasInvalidStorage() && mis.errCode != ERROR_PROGRESS_LOST) {
-                // Only delete if it's truly unrecoverable (not just progress lost)
-                if (mis.storage == null) {
-                    //noinspection ResultOfMethodCallIgnored
-                    sub.delete();
-                    continue;
-                }
-            }
-
             mis.threads = new Thread[0];
 
+            // Restore the transient fields (docFile/ioPath/context) of the storage BEFORE
+            // using it, otherwise getUri() in setFinished() throws a NullPointerException
             boolean exists;
             try {
                 mis.storage = StoredFileHelper.deserialize(mis.storage, ctx);
                 exists = !mis.storage.isInvalid() && mis.storage.existsAsFile();
             } catch (Exception ex) {
-                Log.e(TAG, "Failed to load the file source of " + mis.storage.toString(), ex);
+                Log.e(TAG, "Failed to load the file source of " + mis.storage, ex);
                 // Don't invalidate storage immediately - try to recover first
                 exists = false;
+            }
+
+            // DON'T delete missions that are truly finished - let them be moved to finished list
+            if (mis.isFinished()) {
+                try {
+                    if (!mis.storage.isInvalid()) {
+                        // Move to finished missions instead of deleting
+                        setFinished(mis);
+                    }
+                } catch (Exception ex) {
+                    // one broken mission must not crash the whole download service
+                    Log.e(TAG, "Failed to move finished mission " + sub.getName(), ex);
+                }
+                //noinspection ResultOfMethodCallIgnored
+                sub.delete();
+                continue;
             }
 
             if (mis.isPsRunning()) {
@@ -287,6 +347,8 @@ public class DownloadManager {
     public void deleteMission(Mission mission, boolean alsoDeleteFile) {
         synchronized (this) {
             if (mission instanceof DownloadMission) {
+                // otherwise its threads would keep downloading
+                ((DownloadMission) mission).pause();
                 mMissionsPending.remove(mission);
             } else if (mission instanceof FinishedMission) {
                 mMissionsFinished.remove(mission);
@@ -295,6 +357,9 @@ public class DownloadManager {
 
             if (alsoDeleteFile) {
                 mission.delete();
+            } else if (mission instanceof DownloadMission) {
+                // otherwise the entry would be back after a restart
+                ((DownloadMission) mission).discard();
             }
         }
     }
