@@ -971,7 +971,7 @@ public final class MainPlayerUi extends VideoPlayerUi implements View.OnLayoutCh
         if (!isFullscreen) {
             setLocked(false);
             getParentActivity().ifPresent(activity -> {
-                if (!DeviceUtils.isTablet(activity)) {
+                if (!DeviceUtils.isTablet(activity) && !DeviceUtils.isTv(activity)) {
                     PlayerHelper.restoreLockedOrientation(activity);
                 }
             });
