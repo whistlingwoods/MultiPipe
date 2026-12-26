@@ -70,6 +70,24 @@ class PlaylistRemoteMetadataTest {
         assertEquals(3L, playlist.displayIndex)
     }
 
+    @Test
+    fun displayIndexUpdateKeepsStoredMetadata() {
+        val playlistId = remotePlaylistDAO.insert(
+            remotePlaylist("name", 0).copy(
+                thumbnailUrl = "https://example.com/stored",
+                uploader = "Uploader"
+            )
+        )
+
+        remotePlaylistDAO.updateDisplayIndex(playlistId, 5)
+
+        val playlist = remotePlaylistDAO.getPlaylist(playlistId).blockingFirst()
+        assertEquals(5L, playlist.displayIndex)
+        assertEquals("name", playlist.orderingName)
+        assertEquals("https://example.com/stored", playlist.thumbnailUrl)
+        assertEquals("Uploader", playlist.uploader)
+    }
+
     private fun remotePlaylist(name: String, displayIndex: Long): PlaylistRemoteEntity {
         return PlaylistRemoteEntity(
             serviceId = 1,

@@ -2,7 +2,11 @@ package org.schabi.newpipe.local;
 
 import android.content.Context;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+
 import org.schabi.newpipe.database.LocalItem;
+import org.schabi.newpipe.database.playlist.model.PlaylistRemoteEntity;
 import org.schabi.newpipe.util.OnClickGesture;
 
 /*
@@ -26,9 +30,19 @@ import org.schabi.newpipe.util.OnClickGesture;
  */
 
 public class LocalItemBuilder {
+
+    /**
+     * Called when the thumbnail of a remote playlist could not be loaded, so that the stored
+     * metadata can be refreshed and a working thumbnail URL fetched.
+     */
+    public interface OnThumbnailErrorListener {
+        void onThumbnailError(@NonNull PlaylistRemoteEntity playlist);
+    }
+
     private final Context context;
 
     private OnClickGesture<LocalItem> onSelectedListener;
+    private OnThumbnailErrorListener onThumbnailErrorListener;
 
     public LocalItemBuilder(final Context context) {
         this.context = context;
@@ -44,5 +58,15 @@ public class LocalItemBuilder {
 
     public void setOnItemSelectedListener(final OnClickGesture<LocalItem> listener) {
         this.onSelectedListener = listener;
+    }
+
+    @Nullable
+    public OnThumbnailErrorListener getOnThumbnailErrorListener() {
+        return onThumbnailErrorListener;
+    }
+
+    public void setOnThumbnailErrorListener(
+            @Nullable final OnThumbnailErrorListener listener) {
+        this.onThumbnailErrorListener = listener;
     }
 }

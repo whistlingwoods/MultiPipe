@@ -82,9 +82,18 @@ interface PlaylistRemoteDAO : BasicDAO<PlaylistRemoteEntity> {
     @Query("DELETE FROM remote_playlists WHERE uid = :playlistId")
     fun deletePlaylist(playlistId: Long): Int
 
+    /**
+     * Updates only the position of a playlist.
+     *
+     * Reordering the bookmarks list used to write every column from the items as they were bound, so
+     * a metadata refresh that landed in the meantime was overwritten with the stale values.
+     */
+    @Query("UPDATE remote_playlists SET display_index = :displayIndex WHERE uid = :playlistId")
+    fun updateDisplayIndex(playlistId: Long, displayIndex: Long): Int
+
     @Transaction
     fun updatePlaylists(updateItems: List<PlaylistRemoteEntity>, deletedItems: List<Long>) {
         deletedItems.forEach { deletePlaylist(it) }
-        updateItems.forEach { upsert(it) }
+        updateItems.forEach { updateDisplayIndex(it.uid, it.displayIndex) }
     }
 }

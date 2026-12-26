@@ -8,6 +8,7 @@ import androidx.annotation.DrawableRes
 import coil3.executeBlocking
 import coil3.imageLoader
 import coil3.request.Disposable
+import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.error
 import coil3.request.placeholder
@@ -138,6 +139,18 @@ object CoilHelper {
         loadImageDefault(target, url, R.drawable.placeholder_thumbnail_playlist)
     }
 
+    /**
+     * Loads a playlist thumbnail and calls [onError] if the image cannot be loaded, for example
+     * because the URL expired.
+     */
+    fun loadPlaylistThumbnail(
+        target: ImageView,
+        url: String?,
+        onError: Runnable?
+    ) {
+        loadImageDefault(target, url, R.drawable.placeholder_thumbnail_playlist, true, onError)
+    }
+
     private fun loadImageDefault(
         target: ImageView,
         images: List<Image>,
@@ -150,11 +163,25 @@ object CoilHelper {
         target: ImageView,
         url: String?,
         @DrawableRes placeholderResId: Int,
-        showPlaceholder: Boolean = true
+        showPlaceholder: Boolean = true,
+        onError: Runnable? = null
     ) {
+        val errorListener = onError?.let { callback ->
+            object : ImageRequest.Listener {
+                override fun onError(request: ImageRequest, result: ErrorResult) {
+                    callback.run()
+                }
+            }
+        }
+
         val request =
             getImageRequest(target.context, url, placeholderResId, showPlaceholder)
                 .target(target)
+                .also { builder ->
+                    if (errorListener != null) {
+                        builder.listener(errorListener)
+                    }
+                }
                 .build()
         target.context.imageLoader.enqueue(request)
     }
