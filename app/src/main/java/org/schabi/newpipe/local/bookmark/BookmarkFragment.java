@@ -3,15 +3,22 @@ package org.schabi.newpipe.local.bookmark;
 import static org.schabi.newpipe.local.bookmark.MergedPlaylistManager.getMergedOrderedPlaylists;
 import static org.schabi.newpipe.util.ThemeHelper.shouldUseGridLayout;
 
+import android.content.Context;
 import android.content.DialogInterface;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Parcelable;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.util.Log;
 import android.util.Pair;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.PopupMenu;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -31,6 +38,7 @@ import org.schabi.newpipe.database.LocalItem;
 import org.schabi.newpipe.database.playlist.PlaylistLocalItem;
 import org.schabi.newpipe.database.playlist.PlaylistMetadataEntry;
 import org.schabi.newpipe.database.playlist.model.PlaylistRemoteEntity;
+import org.schabi.newpipe.databinding.BookmarkHeaderBinding;
 import org.schabi.newpipe.databinding.DialogEditTextBinding;
 import org.schabi.newpipe.error.ErrorInfo;
 import org.schabi.newpipe.error.UserAction;
@@ -46,7 +54,9 @@ import org.schabi.newpipe.util.debounce.DebounceSaver;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.stream.Collectors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
 import io.reactivex.rxjava3.disposables.CompositeDisposable;
@@ -56,14 +66,23 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
         implements DebounceSavable {
 
     private static final int MINIMUM_INITIAL_DRAG_VELOCITY = 12;
+    private static final int SORT_MENU_GROUP = 0;
+    private static final String KEY_SEARCH_QUERY = "search_query";
     @State
     Parcelable itemsListState;
 
     private Subscription databaseSubscription;
     private CompositeDisposable disposables = new CompositeDisposable();
+    private Disposable debounceSaveDisposable;
     private LocalPlaylistManager localPlaylistManager;
     private RemotePlaylistManager remotePlaylistManager;
     private ItemTouchHelper itemTouchHelper;
+    private BookmarkHeaderBinding headerBinding;
+
+    /** The text typed in the bookmarks search field. */
+    private String searchQuery = "";
+    private boolean lastSearchEmpty = true;
+    private List<PlaylistLocalItem> sortedPlaylists;
 
     /* Have the bookmarked playlists been fully loaded from db */
     private AtomicBoolean isLoadingComplete;
@@ -93,6 +112,14 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
         debounceSaver = new DebounceSaver(3000, this);
 
         deletedItems = new ArrayList<>();
+
+        if (savedInstanceState != null) {
+            final String query = savedInstanceState.getString(KEY_SEARCH_QUERY);
+            if (query != null) {
+                searchQuery = query;
+                lastSearchEmpty = query.trim().isEmpty();
+            }
+        }
     }
 
     @Nullable
@@ -123,7 +150,190 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
     protected void initViews(final View rootView, final Bundle savedInstanceState) {
         super.initViews(rootView, savedInstanceState);
 
-        itemListAdapter.setUseItemHandle(true);
+        itemListAdapter.setUseItemHandle(currentSortMode().allowsManualReorder()
+                && isSearchEmpty());
+    }
+
+    @Nullable
+    @Override
+    protected Supplier<View> getListHeaderSupplier() {
+        if (activity == null) {
+            return null;
+        }
+        headerBinding = BookmarkHeaderBinding.inflate(activity.getLayoutInflater(), itemsList,
+                false);
+        headerBinding.headerSort.setOnClickListener(this::showSortMenu);
+        headerBinding.headerSortDirection.setOnClickListener(ignored -> PlaylistSortMode
+                .setReversed(requireContext(), !PlaylistSortMode.isReversed(requireContext())));
+        updateSortDirectionButton();
+        setUpSearchField();
+        return headerBinding::getRoot;
+    }
+
+    private void showSortMenu(final View anchor) {
+        final Context context = requireContext();
+        final PlaylistSortMode currentMode = currentSortMode();
+        final PlaylistSortMode[] modes = PlaylistSortMode.values();
+        final PopupMenu popup = new PopupMenu(context, anchor);
+        for (int i = 0; i < modes.length; i++) {
+            popup.getMenu().add(SORT_MENU_GROUP, i, i, modes[i].getLabelRes())
+                    .setCheckable(true)
+                    .setChecked(modes[i] == currentMode);
+        }
+        popup.getMenu().setGroupCheckable(SORT_MENU_GROUP, true, true);
+        popup.setOnMenuItemClickListener(item -> {
+            final PlaylistSortMode selectedMode = modes[item.getItemId()];
+            if (selectedMode != currentMode) {
+                // Persist a pending custom order before the list is re-sorted.
+                saveImmediate();
+                selectedMode.save(context);
+            }
+            return true;
+        });
+        popup.show();
+    }
+
+    private void applySortMode() {
+        if (itemListAdapter == null) {
+            return;
+        }
+        itemListAdapter.setUseItemHandle(currentSortMode().allowsManualReorder()
+                && isSearchEmpty());
+        updateSortDirectionButton();
+        startLoading(true);
+    }
+
+    private void updateSortDirectionButton() {
+        if (headerBinding == null) {
+            return;
+        }
+        final boolean visible = currentSortMode().supportsReverseOrder();
+        headerBinding.headerSortDirection.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (visible) {
+            headerBinding.headerSortDirection.setText(PlaylistSortMode.isReversed(requireContext())
+                    ? R.string.sort_descending
+                    : R.string.sort_ascending);
+        }
+    }
+
+    private void setUpSearchField() {
+        headerBinding.headerSearch.setText(searchQuery);
+        headerBinding.headerSearch.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(final CharSequence s, final int start, final int count,
+                                          final int after) {
+                // Nothing to do before the text changes.
+            }
+
+            @Override
+            public void onTextChanged(final CharSequence s, final int start, final int before,
+                                      final int count) {
+                // Handled in afterTextChanged, where the new text is complete.
+            }
+
+            @Override
+            public void afterTextChanged(final Editable s) {
+                onSearchQueryChanged(s.toString());
+            }
+        });
+        headerBinding.headerSearchClear.setOnClickListener(
+                ignored -> headerBinding.headerSearch.setText(""));
+        headerBinding.headerSearch.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                hideKeyboard();
+                headerBinding.headerSearch.clearFocus();
+                return true;
+            }
+            return false;
+        });
+        updateSearchClearButton();
+        updateSearchRowVisibility();
+    }
+
+    private void hideKeyboard() {
+        if (headerBinding == null) {
+            return;
+        }
+        final InputMethodManager inputMethodManager = (InputMethodManager) requireContext()
+                .getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (inputMethodManager != null) {
+            inputMethodManager.hideSoftInputFromWindow(
+                    headerBinding.headerSearch.getWindowToken(),
+                    InputMethodManager.HIDE_NOT_ALWAYS);
+        }
+    }
+
+    private void onSearchQueryChanged(final String query) {
+        searchQuery = query;
+        updateSearchClearButton();
+
+        final boolean empty = query.trim().isEmpty();
+        if (empty != lastSearchEmpty) {
+            lastSearchEmpty = empty;
+            if (itemListAdapter != null) {
+                itemListAdapter.setUseItemHandle(
+                        currentSortMode().allowsManualReorder() && empty);
+            }
+        }
+
+        if (sortedPlaylists != null) {
+            renderPlaylists();
+        }
+    }
+
+    private void renderPlaylists() {
+        handleResult(MergedPlaylistManager.filter(playlistsToFilter(), searchQuery));
+    }
+
+    /**
+     * While a drag save is pending the database still holds the old order, so the adapter's items,
+     * which carry the order the user just made, are the honest source. A cleared query always reads
+     * the full list, because the adapter only holds the filtered subset.
+     *
+     * @return the playlists the current query should be applied to
+     */
+    private List<PlaylistLocalItem> playlistsToFilter() {
+        if (!isSearchEmpty() && debounceSaver != null && debounceSaver.getIsModified()
+                && itemListAdapter != null) {
+            return itemListAdapter.getItemsList().stream()
+                    .filter(PlaylistLocalItem.class::isInstance)
+                    .map(PlaylistLocalItem.class::cast)
+                    .collect(Collectors.toList());
+        }
+        return sortedPlaylists;
+    }
+
+    private boolean isSearchEmpty() {
+        return searchQuery.trim().isEmpty();
+    }
+
+    private void updateSearchRowVisibility() {
+        if (headerBinding == null) {
+            return;
+        }
+        final boolean hasPlaylists = sortedPlaylists != null && !sortedPlaylists.isEmpty();
+        headerBinding.headerSearchRow.setVisibility(hasPlaylists ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateSearchClearButton() {
+        if (headerBinding == null) {
+            return;
+        }
+        headerBinding.headerSearchClear.setVisibility(
+                isSearchEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private PlaylistSortMode currentSortMode() {
+        return PlaylistSortMode.fromPreferences(requireContext());
+    }
+
+    @Override
+    public void onSharedPreferenceChanged(final SharedPreferences preferences, final String key) {
+        super.onSharedPreferenceChanged(preferences, key);
+        if ((PlaylistSortMode.PREFERENCE_KEY.equals(key)
+                || PlaylistSortMode.REVERSE_PREFERENCE_KEY.equals(key)) && isResumed()) {
+            applySortMode();
+        }
     }
 
     @Override
@@ -171,7 +381,8 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
             @Override
             public void drag(final LocalItem selectedItem,
                              final RecyclerView.ViewHolder viewHolder) {
-                if (itemTouchHelper != null) {
+                if (currentSortMode().allowsManualReorder() && isSearchEmpty()
+                        && itemTouchHelper != null) {
                     itemTouchHelper.startDrag(viewHolder);
                 }
             }
@@ -187,12 +398,19 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
         super.startLoading(forceLoad);
 
         if (debounceSaver != null) {
-            disposables.add(debounceSaver.getDebouncedSaver());
+            if (debounceSaveDisposable != null) {
+                debounceSaveDisposable.dispose();
+            }
+            debounceSaveDisposable = debounceSaver.getDebouncedSaver();
+            disposables.add(debounceSaveDisposable);
             debounceSaver.setNoChangesToSave();
         }
         isLoadingComplete.set(false);
 
+        final PlaylistSortMode sortMode = currentSortMode();
+        final boolean reversed = PlaylistSortMode.isReversed(requireContext());
         getMergedOrderedPlaylists(localPlaylistManager, remotePlaylistManager)
+                .map(playlists -> MergedPlaylistManager.sort(playlists, sortMode, reversed))
                 .onBackpressureLatest()
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(getPlaylistsSubscriber());
@@ -203,7 +421,17 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
     ///////////////////////////////////////////////////////////////////////////
 
     @Override
+    public void onSaveInstanceState(@NonNull final Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putString(KEY_SEARCH_QUERY, searchQuery);
+    }
+
+    @Override
     public void onPause() {
+        if (headerBinding != null && headerBinding.headerSearch.hasFocus()) {
+            hideKeyboard();
+            headerBinding.headerSearch.clearFocus();
+        }
         super.onPause();
         itemsListState = itemsList.getLayoutManager().onSaveInstanceState();
 
@@ -224,6 +452,7 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
 
         databaseSubscription = null;
         itemTouchHelper = null;
+        headerBinding = null;
     }
 
     @Override
@@ -266,8 +495,10 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
 
             @Override
             public void onNext(final List<PlaylistLocalItem> subscriptions) {
+                sortedPlaylists = subscriptions;
+                updateSearchRowVisibility();
                 if (debounceSaver == null || !debounceSaver.getIsModified()) {
-                    handleResult(subscriptions);
+                    renderPlaylists();
                     isLoadingComplete.set(true);
                 }
                 if (databaseSubscription != null) {
@@ -346,6 +577,10 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
             return;
         }
         itemListAdapter.removeItem(item);
+        if (sortedPlaylists != null) {
+            sortedPlaylists.remove(item);
+        }
+        updateSearchRowVisibility();
 
         if (item instanceof PlaylistMetadataEntry) {
             deletedItems.add(new Pair<>(item.getUid(),
@@ -379,18 +614,22 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
         final List<PlaylistRemoteEntity> remoteItemsUpdate = new ArrayList<>();
         final List<Long> remoteItemsDeleteUid = new ArrayList<>();
 
-        // Calculate display index
-        for (int i = 0; i < items.size(); i++) {
-            final LocalItem item = items.get(i);
+        final boolean customOrder = currentSortMode().allowsManualReorder()
+                && isSearchEmpty();
+        if (customOrder) {
+            // Calculate display index only when the visible order is the custom order.
+            for (int i = 0; i < items.size(); i++) {
+                final LocalItem item = items.get(i);
 
-            if (item instanceof PlaylistMetadataEntry
-                    && ((PlaylistMetadataEntry) item).getDisplayIndex() != i) {
-                ((PlaylistMetadataEntry) item).setDisplayIndex((long) i);
-                localItemsUpdate.add((PlaylistMetadataEntry) item);
-            } else if (item instanceof PlaylistRemoteEntity
-                    && ((PlaylistRemoteEntity) item).getDisplayIndex() != i) {
-                ((PlaylistRemoteEntity) item).setDisplayIndex((long) i);
-                remoteItemsUpdate.add((PlaylistRemoteEntity) item);
+                if (item instanceof PlaylistMetadataEntry
+                        && ((PlaylistMetadataEntry) item).getDisplayIndex() != i) {
+                    ((PlaylistMetadataEntry) item).setDisplayIndex((long) i);
+                    localItemsUpdate.add((PlaylistMetadataEntry) item);
+                } else if (item instanceof PlaylistRemoteEntity
+                        && ((PlaylistRemoteEntity) item).getDisplayIndex() != i) {
+                    ((PlaylistRemoteEntity) item).setDisplayIndex((long) i);
+                    remoteItemsUpdate.add((PlaylistRemoteEntity) item);
+                }
             }
         }
 
@@ -413,13 +652,11 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
                         remoteItemsUpdate, remoteItemsDeleteUid))
                 .observeOn(AndroidSchedulers.mainThread())
                 .subscribe(() -> {
-                            if (debounceSaver != null) {
-                                debounceSaver.setNoChangesToSave();
-                            }
-                        },
-                        throwable -> showError(new ErrorInfo(throwable,
-                                UserAction.REQUESTED_BOOKMARK, "Saving playlist"))
-                ));
+                    if (debounceSaver != null) {
+                        debounceSaver.setNoChangesToSave();
+                    }
+                }, throwable -> showError(new ErrorInfo(throwable,
+                        UserAction.REQUESTED_BOOKMARK, "Saving playlist"))));
 
     }
 
@@ -446,6 +683,9 @@ public final class BookmarkFragment extends BaseLocalListFragment<List<PlaylistL
             public boolean onMove(@NonNull final RecyclerView recyclerView,
                                   @NonNull final RecyclerView.ViewHolder source,
                                   @NonNull final RecyclerView.ViewHolder target) {
+                if (!currentSortMode().allowsManualReorder() || !isSearchEmpty()) {
+                    return false;
+                }
 
                 // Allow swap LocalBookmarkPlaylistItemHolder and RemoteBookmarkPlaylistItemHolder.
                 if (itemListAdapter == null

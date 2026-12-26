@@ -1,5 +1,7 @@
 package org.schabi.newpipe.local.bookmark;
 
+import androidx.annotation.Nullable;
+
 import org.schabi.newpipe.database.playlist.PlaylistLocalItem;
 import org.schabi.newpipe.database.playlist.PlaylistMetadataEntry;
 import org.schabi.newpipe.database.playlist.model.PlaylistRemoteEntity;
@@ -10,6 +12,8 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
+import java.util.stream.Collectors;
 
 import io.reactivex.rxjava3.core.Flowable;
 
@@ -29,6 +33,31 @@ public final class MergedPlaylistManager {
                 remotePlaylistManager.getPlaylists(),
                 MergedPlaylistManager::merge
         );
+    }
+
+    /**
+     * Keep only the playlists whose name contains the query, case-insensitively.
+     *
+     * <p>The name is read through {@link PlaylistLocalItem#getOrderingName()}, the same accessor
+     * the sort uses, so what the user types matches what the list shows. A blank query returns the
+     * list untouched.</p>
+     *
+     * @param playlists the playlists to filter
+     * @param query the text typed in the search field
+     * @return the matching playlists, in the order they were given
+     */
+    public static List<PlaylistLocalItem> filter(
+            final List<PlaylistLocalItem> playlists,
+            @Nullable final String query) {
+        if (query == null || query.trim().isEmpty()) {
+            return playlists;
+        }
+        final String needle = query.trim().toLowerCase(Locale.ROOT);
+        return playlists.stream()
+                .filter(playlist -> playlist.getOrderingName() != null
+                        && playlist.getOrderingName().toLowerCase(Locale.ROOT)
+                                .contains(needle))
+                .collect(Collectors.toList());
     }
 
     /**
@@ -70,6 +99,54 @@ public final class MergedPlaylistManager {
         addItemsWithSameIndex(result, itemsWithSameIndex);
 
         return result;
+    }
+
+    /**
+     * Sort the merged bookmarked playlists for the selected mode.
+     *
+     * <p>{@link PlaylistSortMode#NAME} sorts local and remote playlists together by name;
+     * {@link PlaylistSortMode#TYPE} puts the local playlists first and then groups the remote
+     * playlists by service, sorting by name inside each group; {@link PlaylistSortMode#CUSTOM}
+     * keeps the merge order based on the display index.</p>
+     *
+     * <p>The reverse flag only flips the name order inside the visible groups; it never changes
+     * the group order of {@link PlaylistSortMode#TYPE} and is ignored by
+     * {@link PlaylistSortMode#CUSTOM}.</p>
+     *
+     * @param playlists the merged playlists
+     * @param sortMode the selected sort mode
+     * @param reversed whether names are sorted Z-A instead of A-Z
+     * @return the playlists in the requested order
+     */
+    public static List<PlaylistLocalItem> sort(
+            final List<PlaylistLocalItem> playlists,
+            final PlaylistSortMode sortMode,
+            final boolean reversed) {
+        if (sortMode == PlaylistSortMode.CUSTOM) {
+            return playlists;
+        }
+
+        final Comparator<String> nameOrder = reversed
+                ? String.CASE_INSENSITIVE_ORDER.reversed()
+                : String.CASE_INSENSITIVE_ORDER;
+        final Comparator<PlaylistLocalItem> byName = Comparator.comparing(
+                PlaylistLocalItem::getOrderingName,
+                Comparator.nullsLast(nameOrder));
+
+        final List<PlaylistLocalItem> sorted = new ArrayList<>(playlists);
+        if (sortMode == PlaylistSortMode.TYPE) {
+            final Comparator<PlaylistLocalItem> byType = Comparator.comparingInt(item -> {
+                if (item instanceof PlaylistMetadataEntry) {
+                    return 0;
+                }
+                final int serviceId = ((PlaylistRemoteEntity) item).getServiceId();
+                return serviceId < 0 ? Integer.MAX_VALUE : 1 + serviceId;
+            });
+            Collections.sort(sorted, byType.thenComparing(byName));
+        } else {
+            Collections.sort(sorted, byName);
+        }
+        return sorted;
     }
 
     private static void addItem(final List<PlaylistLocalItem> result,
