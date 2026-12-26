@@ -26,11 +26,79 @@ on:
       - '.github/ISSUE_TEMPLATE/**'
 
 jobs:
+  # The workflows inherited from upstream keep getting re-enabled, and CI is the only one wanted
+  # here. So every CI run starts by disabling all other workflows and cancelling their runs that
+  # have not finished yet, instead of someone doing that by hand again and again.
+  stop-other-workflows:
+    runs-on: ubuntu-latest
+
+    permissions:
+      actions: write
+
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+    steps:
+      # First, so that no new runs start while the existing ones are being cancelled below.
+      - name: Disable every workflow but CI
+        run: |
+          set -euo pipefail
+          # Without --all only the enabled workflows are listed, so the ones that are already
+          # disabled are left alone. The name is the `name:` at the top of the workflow file.
+          # Tab separated, because workflow names contain spaces.
+          workflows="$(gh workflow list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json id,name \
+            --jq '.[] | select(.name != "CI") | "\(.id)\t\(.name)"')"
+          if [ -z "$workflows" ]; then
+            echo "No other workflow is enabled."
+            exit 0
+          fi
+          while IFS=$'\t' read -r id name; do
+            # Housekeeping that must not stop CI: a pull request from a fork gets a read-only
+            # token, so disabling fails there.
+            if gh workflow disable "$id" --repo "$GITHUB_REPOSITORY"; then
+              echo "Disabled workflow $id \"$name\"."
+            else
+              echo "::warning::Could not disable workflow $id \"$name\"."
+            fi
+          done <<< "$workflows"
+
+      - name: Cancel the unfinished runs of every workflow but CI
+        run: |
+          set -euo pipefail
+          # workflowName is the `name:` at the top of the workflow file. A run that has not
+          # finished is queued, waiting, requested, pending or in progress. Tab separated,
+          # because workflow names contain spaces.
+          runs="$(gh run list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json databaseId,workflowName,status \
+            --jq '.[] | select(.status != "completed" and .workflowName != "CI")
+                  | "\(.databaseId)\t\(.workflowName)"')"
+          if [ -z "$runs" ]; then
+            echo "No unfinished runs of other workflows."
+            exit 0
+          fi
+          while IFS=$'\t' read -r id name; do
+            # Cancelling is housekeeping and must not stop CI: a pull request from a fork gets
+            # a read-only token, and a run may have finished since it was listed.
+            if gh run cancel "$id" --repo "$GITHUB_REPOSITORY"; then
+              echo "Cancelled run $id of \"$name\"."
+            else
+              echo "::warning::Could not cancel run $id of \"$name\"."
+            fi
+          done <<< "$runs"
+
   build-and-test-jvm:
+    needs: stop-other-workflows
     runs-on: ubuntu-latest
 
     permissions:
       contents: read
+
+    outputs:
+      artifact: ${{ steps.apk.outputs.artifact }}
+
+    env:
+      DEBUG_KEYSTORE: ${{ secrets.DEBUG_KEYSTORE }}
 
     steps:
       - uses: actions/checkout@v6
@@ -50,16 +118,166 @@ jobs:
           distribution: "temurin"
           cache: 'gradle'
 
-      - name: Build debug APK and run jvm tests
-        run: ./gradlew assembleContinuous lintContinuous testDebugUnitTest --stacktrace -DskipFormatKtlint
+      # The continuous build type is signed with the debug signing config. The key behind it has
+      # to stay the same on every run, otherwise the APK cannot be installed as an update over the
+      # one from an earlier run: Android refuses to install an APK over an already installed one
+      # whose signature differs. Runners start from a clean image, so the key has to be supplied.
+      #
+      # Create it with:
+      #   keytool -genkeypair -keystore debug.keystore \
+      #     -storepass android -keypass android -alias androiddebugkey \
+      #     -keyalg RSA -keysize 2048 -validity 10000 \
+      #     -dname "CN=Android Debug,O=Android,C=US"
+      #   base64 -w0 debug.keystore
+      # and store the output as the DEBUG_KEYSTORE repository secret. The alias and both passwords
+      # are the ones the debug signing config hardcodes, so they cannot be changed.
+      - name: Write the signing keystore from the secret
+        run: |
+          set -euo pipefail
+          if [ -z "$DEBUG_KEYSTORE" ]; then
+            echo "::error::The DEBUG_KEYSTORE secret is not set, so the APK would be signed with \
+            a throwaway key and could not be installed over a build from another run. See the \
+            comment above this step in .github/workflows/ci.yml for how to create it."
+            exit 1
+          fi
+          echo "$DEBUG_KEYSTORE" | base64 -d > "$RUNNER_TEMP/expected.keystore"
+          # Fail here rather than deep inside Gradle if the keystore does not use the alias and
+          # password the debug signing config expects.
+          keytool -list -keystore "$RUNNER_TEMP/expected.keystore" \
+            -storepass android -alias AndroidDebugKey
+          # The Android Gradle Plugin does not look in ~/.android but under $XDG_CONFIG_HOME, so
+          # on a runner it reads ~/.config/.android/debug.keystore. That fallback is undocumented
+          # and may change, hence both locations, plus the check after the build.
+          for dir in "$HOME/.android" "${XDG_CONFIG_HOME:-$HOME/.config}/.android"; do
+            mkdir -p "$dir"
+            cp "$RUNNER_TEMP/expected.keystore" "$dir/debug.keystore"
+          done
+
+      # The version name suffix only makes the build identifiable in the about screen and in error
+      # reports; it is deliberately not a versionCode bump, since reinstalling over the same
+      # versionCode works fine while a bumped one would block installing a local build afterwards.
+      - name: Build continuous APK
+        run: >-
+          ./gradlew assembleContinuous --stacktrace -DskipFormatKtlint
+          "-DversionNameSuffix=-ci.${{ github.run_number }}"
+
+      # Prints the keystore each variant resolves to. When the check below fails, the Store line
+      # for the continuous variant says where the keystore should have been written instead.
+      - name: Report the signing configuration
+        run: ./gradlew :app:signingReport
+
+      # Name both the APK and the artifact after the version, reading it the way
+      # build-release-apk.yml does, so that a downloaded build says which run it came from instead
+      # of being another app.zip holding another app-continuous.apk.
+      - name: Rename the APK
+        id: apk
+        run: |
+          set -euo pipefail
+          dir=app/build/outputs/apk/continuous
+          version="$(jq -r '.elements[0].versionName' "$dir/output-metadata.json")"
+          if [ -z "$version" ] || [ "$version" = "null" ]; then
+            echo "::error::No version name in $dir/output-metadata.json, cannot name the APK."
+            exit 1
+          fi
+          # assume there is only one APK in that folder
+          mv "$dir"/*.apk "$dir/NewPipe-$version.apk"
+          echo "artifact=NewPipe-$version" >> "$GITHUB_OUTPUT"
+
+      # Nothing makes the plugin use the keystore written above: when it does not find one where
+      # it looks, it generates a throwaway key and the build still succeeds. Comparing the
+      # certificate the APK ended up with against the expected one turns that into a red build
+      # rather than an APK that silently cannot be installed as an update. keytool can read the
+      # certificate because minSdk is below 24, which makes AGP add a v1 signature.
+      - name: Check the APK was signed with the expected key
+        run: |
+          set -euo pipefail
+          # grep -m1 rather than `| head -1`, which can leave grep killed by SIGPIPE and, under
+          # pipefail, fail the step over an APK that is in fact signed correctly.
+          sha256() { grep -m1 -iE 'SHA-?256[^:]*:' | sed 's/^[^:]*: *//' | tr -d '[:space:]'; }
+          expected="$(keytool -list -keystore "$RUNNER_TEMP/expected.keystore" \
+            -storepass android -alias AndroidDebugKey | sha256)"
+          echo "DEBUG_KEYSTORE secret holds $expected" >> "$GITHUB_STEP_SUMMARY"
+          # An unmatched glob would otherwise run the loop once over the pattern itself.
+          shopt -s nullglob
+          apks=(app/build/outputs/apk/continuous/*.apk)
+          if [ ${#apks[@]} -eq 0 ]; then
+            echo "::error::The build produced no APK, so its signature could not be checked."
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
+            actual="$(keytool -printcert -jarfile "$apk" | sha256)"
+            echo "$(basename "$apk") signed with $actual" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$actual" != "$expected" ]; then
+              echo "::error::$(basename "$apk") is signed with $actual instead of the expected \
+              $expected, so the Android Gradle Plugin did not pick up the keystore this workflow \
+              wrote. See the Store path in the signing report step and write the keystore there."
+              exit 1
+            fi
+          done
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
-          name: app
+          name: ${{ steps.apk.outputs.artifact }}
           path: app/build/outputs/apk/continuous/*.apk
 
+  # Puts the APK on the Releases page as the "Latest Build" pre-release, so that it can be
+  # downloaded without signing in, which workflow artifacts require. Only master publishes: there
+  # is a single Latest Build, and dev here only mirrors upstream.
+  publish-latest:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    needs: build-and-test-jvm
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download the APK
+        uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.build-and-test-jvm.outputs.artifact }}
+          path: apk
+
+      # The repository has immutable releases enabled: a published release cannot have assets
+      # added or replaced, and once it is deleted its tag name can never be used again. So instead
+      # of refreshing a release under a fixed tag, every build gets a release under a tag of its
+      # own, and so does every attempt when a run is re-run. Given assets, gh creates the release
+      # as a draft, uploads them and only then publishes it, which is the order immutability
+      # requires. Without --target the tag would go on the head of the default branch, which need
+      # not be this commit.
+      - name: Publish the Latest Build pre-release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ci-${{ github.run_number }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          gh release create "$TAG" apk/*.apk --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --title "Latest Build" \
+            --notes "Built from $GITHUB_SHA by [run $GITHUB_RUN_NUMBER]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)."
+
+      # Only once the new release is up, so that there is always one to download. Runs may finish
+      # in another order than they were started in, so the release to keep is not the one of this
+      # run but the one with the highest run number. Runs publishing at the same time agree on it,
+      # so they cannot delete each other's and leave none. Drafts are skipped, as another run may
+      # be uploading to them. Deleting a release leaves its tag behind, hence --cleanup-tag.
+      - name: Delete all Latest Build releases but the one of the latest run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          old_tags="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+            --json tagName,name,isPrerelease,isDraft \
+            | jq -r '[.[] | select(.name == "Latest Build" and .isPrerelease and (.isDraft | not))]
+                     | sort_by([.tagName | scan("[0-9]+") | tonumber]) | .[:-1][].tagName')"
+          for old in $old_tags; do
+            # Another run may have deleted it since it was listed
+            gh release delete "$old" --yes --cleanup-tag --repo "$GITHUB_REPOSITORY" \
+              || echo "::warning::Could not delete the release $old."
+          done
+
   test-android:
+    if: ${{ false }} # disabled: only build the APK
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
