@@ -36,6 +36,7 @@ import org.schabi.newpipe.local.dialog.PlaylistDialog;
 import org.schabi.newpipe.player.event.PlayerEventListener;
 import org.schabi.newpipe.player.helper.PlaybackParameterDialog;
 import org.schabi.newpipe.player.helper.VolumeBoostDialog;
+import org.schabi.newpipe.player.helper.SleepTimerDialog;
 import org.schabi.newpipe.player.mediaitem.MediaItemTag;
 import org.schabi.newpipe.player.playqueue.PlayQueue;
 import org.schabi.newpipe.player.playqueue.PlayQueueAdapter;
@@ -159,6 +160,11 @@ public final class PlayQueueActivity extends AppCompatActivity
         } else if (itemId == R.id.action_stop_after_current_track) {
             player.toggleStopAfterCurrentTrack();
             item.setChecked(player.isStopAfterCurrentTrack());
+            return true;
+        } else if (itemId == R.id.action_sleep_timer) {
+            if (player != null) {
+                SleepTimerDialog.show(this, player.getSleepTimer());
+            }
             return true;
         } else if (itemId == R.id.action_system_audio) {
             startActivity(new Intent(Settings.ACTION_SOUND_SETTINGS));

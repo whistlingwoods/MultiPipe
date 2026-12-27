@@ -43,6 +43,7 @@ import android.widget.SeekBar;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.content.res.AppCompatResources;
 import androidx.appcompat.view.ContextThemeWrapper;
 import androidx.appcompat.widget.AppCompatImageButton;
 import androidx.appcompat.widget.PopupMenu;
@@ -483,6 +484,7 @@ public abstract class VideoPlayerUi extends PlayerUi implements SeekBar.OnSeekBa
 
     protected void setupElementsVisibility() {
         updateVolumeBoostButton();
+        setSleepTimerButton(player.getSleepTimer().isActive());
         animateRotation(binding.moreOptionsButton, DEFAULT_CONTROLS_DURATION, 0);
     }
 
@@ -1171,6 +1173,17 @@ public abstract class VideoPlayerUi extends PlayerUi implements SeekBar.OnSeekBa
     public void onMuteUnmuteChanged(final boolean isMuted) {
         super.onMuteUnmuteChanged(isMuted);
         updateVolumeBoostButton();
+    }
+
+    @Override
+    public void onSleepTimerChanged(final boolean isActive) {
+        super.onSleepTimerChanged(isActive);
+        setSleepTimerButton(isActive);
+    }
+
+    private void setSleepTimerButton(final boolean isActive) {
+        binding.sleepTimerButton.setImageDrawable(AppCompatResources.getDrawable(context, isActive
+                ? R.drawable.ic_sleep_timer_on : R.drawable.ic_sleep_timer_off));
     }
 
     private void setShuffleButton(final boolean shuffled) {
